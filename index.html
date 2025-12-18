@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="it">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Meteo Montagna</title>
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; background:#0b1220; color:#e8eefc; }
+    header { padding:16px; position:sticky; top:0; background:rgba(11,18,32,.9); backdrop-filter: blur(8px); border-bottom: 1px solid rgba(255,255,255,.08); z-index:10; }
+    .wrap { padding: 16px; max-width: 1200px; margin: 0 auto; }
+    .header-row { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap:16px; }
+    .card { background: rgba(255,255,255,.06); border:1px solid rgba(255,255,255,.10); border-radius:16px; padding:16px; }
+    .card-title { font-weight:800; font-size:18px; margin-bottom:12px; display:flex; align-items:center; gap:8px; }
+    .muted { color: rgba(232,238,252,.6); font-size: 12px; }
+    .day-section { margin-bottom: 16px; padding-bottom: 12px; border-bottom: 1px solid rgba(255,255,255,.08); }
+    .day-section:last-child { margin-bottom: 0; border-bottom: none; }
+    .day-header { font-weight: 700; font-size: 14px; margin-bottom: 8px; color: #fff; }
+    .periods { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+    .period { background: rgba(255,255,255,.04); border-radius: 10px; padding: 10px; text-align: center; }
+    .period-label { font-size: 11px; color: rgba(232,238,252,.5); text-transform: uppercase; margin-bottom: 6px; }
+    .period-icon { font-size: 20px; margin-bottom: 4px; }
+    .period-temp { font-size: 15px; font-weight: 600; }
+    .period-prob { font-size: 11px; color: rgba(232,238,252,.6); margin-top: 4px; }
+    .temp-val { color: #ff9f6e; }
+    .snow-info { color: #a5d8ff; font-size: 10px; }
+    .rain-info { color: #74c0fc; font-size: 10px; }
+    button { background:#2a66ff; color:white; border:0; padding:10px 16px; border-radius:12px; font-weight:600; cursor:pointer; }
+    button:hover { background:#1a56ef; }
+    .loading { text-align:center; padding:20px; color: rgba(232,238,252,.5); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="header-row">
+        <div>
+          <div style="font-weight:800;font-size:20px;">⛷️ Meteo Montagna</div>
+          <div class="muted" id="subtitle">Caricamento…</div>
+        </div>
+        <button id="refreshBtn">🔄 Aggiorna</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <div class="grid" id="citiesGrid">
+      <div class="loading">Caricamento dati meteo…</div>
+    </div>
+  </div>
+
+<script>
+  const cities = [
+    { name: "Brunico", lat: 46.7963, lon: 11.9365 },
+    { name: "San Candido", lat: 46.7333, lon: 12.2833 },
+    { name: "San Martino di Castrozza", lat: 46.2667, lon: 11.8000 },
+    { name: "Cervinia", lat: 45.9333, lon: 7.6333 }
+  ];
+
+  const tz = "Europe/Rome";
+
+  // Time periods: morning 6-12, afternoon 12-18, evening 18-24
+  const periods = [
+    { name: "Mattina", start: 6, end: 12, icon: "🌅" },
+    { name: "Pomeriggio", start: 12, end: 18, icon: "☀️" },
+    { name: "Sera", start: 18, end: 24, icon: "🌙" }
+  ];
+
+  function fmtDay(iso) {
+    const d = new Date(iso);
+    const today = new Date();
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+    
+    if (d.toDateString() === today.toDateString()) return "Oggi";
+    if (d.toDateString() === tomorrow.toDateString()) return "Domani";
+    return d.toLocaleDateString("it-IT", { weekday:"short", day:"2-digit", month:"2-digit" });
+  }
+
+  function getPrecipIcon(snow, rain, prob) {
+    if (prob < 20) return "☀️";
+    if (snow > 0.1) return "🌨️";
+    if (rain > 0.5) return "🌧️";
+    if (prob > 50) return "🌥️";
+    return "⛅";
+  }
+
+  async function fetchCityWeather(city) {
+    const url = new URL("https://api.open-meteo.com/v1/forecast");
+    url.searchParams.set("latitude", city.lat);
+    url.searchParams.set("longitude", city.lon);
+    url.searchParams.set("timezone", tz);
+    url.searchParams.set("hourly", "temperature_2m,precipitation_probability,snowfall,precipitation");
+    url.searchParams.set("forecast_days", "7");
+
+    const res = await fetch(url.toString());
+    if (!res.ok) throw new Error("HTTP " + res.status);
+    return await res.json();
+  }
+
+  function groupByDayAndPeriod(data) {
+    const hourly = data.hourly;
+    const days = {};
+
+    for (let i = 0; i < hourly.time.length; i++) {
+      const dt = new Date(hourly.time[i]);
+      const dateKey = dt.toISOString().split('T')[0];
+      const hour = dt.getHours();
+
+      if (!days[dateKey]) {
+        days[dateKey] = { date: dateKey, periods: {} };
+        periods.forEach(p => {
+          days[dateKey].periods[p.name] = { temps: [], probs: [], snow: [], rain: [] };
+        });
+      }
+
+      for (const p of periods) {
+        if (hour >= p.start && hour < p.end) {
+          days[dateKey].periods[p.name].temps.push(hourly.temperature_2m[i]);
+          days[dateKey].periods[p.name].probs.push(hourly.precipitation_probability[i] || 0);
+          days[dateKey].periods[p.name].snow.push(hourly.snowfall[i] || 0);
+          days[dateKey].periods[p.name].rain.push(hourly.precipitation[i] || 0);
+          break;
+        }
+      }
+    }
+
+    return Object.values(days).slice(0, 7);
+  }
+
+  function aggregatePeriod(periodData) {
+    if (periodData.temps.length === 0) return null;
+    
+    const avgTemp = Math.round(periodData.temps.reduce((a, b) => a + b, 0) / periodData.temps.length);
+    const maxProb = Math.max(...periodData.probs);
+    const totalSnow = periodData.snow.reduce((a, b) => a + b, 0);
+    const totalRain = periodData.rain.reduce((a, b) => a + b, 0);
+
+    return { avgTemp, maxProb, totalSnow, totalRain };
+  }
+
+  function renderCityCard(city, data) {
+    const days = groupByDayAndPeriod(data);
+    
+    let daysHtml = "";
+    for (const day of days) {
+      let periodsHtml = "";
+      
+      for (const p of periods) {
+        const agg = aggregatePeriod(day.periods[p.name]);
+        if (!agg) {
+          periodsHtml += `
+            <div class="period">
+              <div class="period-label">${p.name}</div>
+              <div class="period-icon">—</div>
+              <div class="period-temp">—</div>
+            </div>
+          `;
+          continue;
+        }
+
+        const icon = getPrecipIcon(agg.totalSnow, agg.totalRain, agg.maxProb);
+        let precipInfo = "";
+        if (agg.totalSnow > 0.1) {
+          precipInfo = `<div class="snow-info">❄️ ${agg.totalSnow.toFixed(1)} cm</div>`;
+        } else if (agg.totalRain > 0.5) {
+          precipInfo = `<div class="rain-info">💧 ${agg.totalRain.toFixed(1)} mm</div>`;
+        }
+
+        periodsHtml += `
+          <div class="period">
+            <div class="period-label">${p.name}</div>
+            <div class="period-icon">${icon}</div>
+            <div class="period-temp"><span class="temp-val">${agg.avgTemp}°C</span></div>
+            <div class="period-prob">${agg.maxProb}% precip.</div>
+            ${precipInfo}
+          </div>
+        `;
+      }
+
+      daysHtml += `
+        <div class="day-section">
+          <div class="day-header">${fmtDay(day.date)}</div>
+          <div class="periods">${periodsHtml}</div>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="card">
+        <div class="card-title">📍 ${city.name}</div>
+        ${daysHtml}
+      </div>
+    `;
+  }
+
+  async function loadAllWeather() {
+    const grid = document.getElementById("citiesGrid");
+    const subtitle = document.getElementById("subtitle");
+    
+    grid.innerHTML = '<div class="loading">Caricamento dati meteo…</div>';
+    subtitle.textContent = "Aggiornamento in corso…";
+
+    try {
+      const results = await Promise.all(
+        cities.map(city => fetchCityWeather(city).then(data => ({ city, data })))
+      );
+
+      grid.innerHTML = results.map(r => renderCityCard(r.city, r.data)).join("");
+      subtitle.textContent = `Aggiornato: ${new Date().toLocaleString("it-IT")}`;
+    } catch (err) {
+      grid.innerHTML = `<div class="loading">Errore: ${err.message}</div>`;
+      subtitle.textContent = "Errore nel caricamento";
+    }
+  }
+
+  document.getElementById("refreshBtn").addEventListener("click", loadAllWeather);
+  loadAllWeather();
+</script>
+</body>
+</html>
